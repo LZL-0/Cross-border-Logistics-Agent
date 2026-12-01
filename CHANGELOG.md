@@ -1,5 +1,56 @@
 # CHANGELOG
 
+## 20261201（工程清理：去重、去缓存、收紧仓库）
+
+### 删除
+- `ui/` 空目录（前端迁到 `frontend/` 后的残留，已无文件）。
+- `screenshots/` 空目录。
+- 全项目 `__pycache__/`（含 `logistics_agent` 各子包，共 17 个）与 `dist/` 打包产物。
+- `data/telemetry/` 下 11-24 遗留的 `server.err.log` / `server.out.log`（真实运行日志在 `.cache/logs`）。
+
+### 代码去重
+- `config.py`：删掉 `PATHS["ui"]`（与 `"frontend"` 指向同一个目录、代码中零引用）和 `PATHS["dist"]`（同样零引用）；
+  `_DIR_KEYS` 去掉 `dist`。这两个键每次 import 都会 `mkdir`，所以之前每次启动都会重建一个空 `ui/`、`dist/` 目录。
+- `server.py`：删掉 `/ui` 静态挂载（根路径已兜底托管 `frontend/`，同一份文件挂了两个 URL，属重复）。
+
+### 仓库卫生（重要）
+- `.gitignore` 新增 `dist/`、`*.tar.gz`、`data/accounts/`、`data/approvals/`、`data/telemetry/market_cache.json`。
+- `git rm --cached` 停止跟踪 6 个运行时文件：`accounts.json`（含口令哈希）、`bootstrap_secret.txt`（含超级管理员明文口令）、
+  `sessions.json`（含有效 token）、`session_owner.jsonl`、`approvals.jsonl`、`market_cache.json`。
+  **文件仍保留在本机，只是不再进版本库**——这类数据一旦提交，口令哈希和会话 token 就随仓库历史永久留存。
+
+### 验证
+- 重启后 `/`、`/style.css`、`/app.js`、`/config.js`、`/console.html`、`/console.js`、`/debug`、`/api/stats` 全 200；
+  `/ui/app.js` 如预期 404（重复路径已去掉）；报价 8 家承运商、推荐顺丰国际、superadmin 登录正常。
+
+## 20261201（前后端分离：前端静态化，后端可上服务器）
+
+### 变更
+- **前端拆到独立目录 `frontend/`**（原 `ui/` 整体迁移）：`index.html / console.html / app.js / console.js /
+  config.js / style.css`，全部改为相对路径，不再依赖服务端 `{{V}}` 模板替换，可整目录丢给 nginx / CDN / 对象存储。
+- **运行时配置 `frontend/config.js`**：`apiBase`（`""`=同域，跨域填后端地址）、`version`；
+  前端所有请求统一走 `apiUrl() = apiBase + path`，切换部署形态只改这一个文件。
+- **CORS 可配置**：`CORS_ORIGINS`（逗号分隔白名单）+ `CORS_ALLOW_LOOPBACK`（环回任意端口，方便本机 5173+8000 调试）；
+  `_same_origin_guard` 改为 `_origin_guard`：同源 / 白名单 / 环回三者之一放行，无 `Origin` 的服务端调用不受影响。
+- **服务形态开关**：`HOST / PORT / SERVE_FRONTEND`。`SERVE_FRONTEND=0` 时 `/` 只返回一段 JSON，
+  `/console` 提示前端已分离；`SERVE_FRONTEND=1` 时仍由本服务托管 `frontend/`（本机调试零配置）。
+- **`/api/config` 写接口收紧为仅超级管理员**（公网暴露时这是能改 `LLM_BASE_URL` 与 Key 去向的高危口）。
+- `server.py` 的 `uvicorn.run` 改用 `HOST/PORT` 配置；版本号 `20261125 → 20261201`。
+- **修复：本机托管前端时页面空白**。页面改为相对路径后，`./style.css`、`./app.js` 在根路径下会解析成
+  `/style.css`、`/app.js`，而只有 `/ui/*` 挂了静态目录，导致 CSS/JS 全部 404、页面裸 HTML。
+  `SERVE_FRONTEND=1` 时现在把 `frontend/` **兜底挂在根路径**（最后注册，不遮蔽 `/api`、`/debug`），
+  页面地址仍是 `/`，资源 `./xxx` 正常命中；`SERVE_FRONTEND=0`（nginx 托管）不挂载，行为不受影响。
+- `requirements.txt` 补 `httpx` / `beautifulsoup4`（代码在用但清单里缺失，服务器重建虚拟环境会直接启动失败）。
+
+### 新增
+- `deploy/nginx.conf`：同域（静态 + `/api` 反代）与跨域（纯 API 反代）两种写法，含 HTTPS 提示。
+- `deploy/logistics-engine.service`：systemd 单元，`--workers 1`（会话预算与登录计数在进程内，多 worker 会失效）。
+- `deploy/README.md`：上传、装依赖、`.env`、systemd、nginx、证书、上线检查清单。
+
+### 验证
+- 环回跨端口写请求 200 且回 `Access-Control-Allow-Origin`；非白名单来源 403；预检 OPTIONS 200 且放行 `X-Auth-Token`。
+- `SERVE_FRONTEND=0 + DEBUG_TOOLKIT=0` 起临时实例：`/` 返回 JSON、`/console` 提示分离部署、`/debug` 404、`/api/auth/me` 正常。
+
 ## 20261201（三级账户 + 方案审批 + 绩效考核）
 
 ### 新增

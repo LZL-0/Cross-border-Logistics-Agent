@@ -45,7 +45,7 @@ def _env_bool(key: str, default: bool = True) -> bool:
 
 ROOT = Path(__file__).resolve().parent
 
-_DIR_KEYS = ("data", "knowledge", "memory", "telemetry", "quotes", "uploads", "dist")
+_DIR_KEYS = ("data", "knowledge", "memory", "telemetry", "quotes", "uploads")
 
 PATHS = {
     # 目录
@@ -55,8 +55,7 @@ PATHS = {
     "telemetry": ROOT / "data" / "telemetry",
     "quotes": ROOT / "data" / "quotes",
     "uploads": ROOT / "data" / "uploads",
-    "dist": ROOT / "dist",
-    "ui": ROOT / "ui",
+    "frontend": ROOT / "frontend",
     # 知识库
     "countries": ROOT / "data" / "knowledge" / "countries.json",
     "hs_codes": ROOT / "data" / "knowledge" / "hs_codes.json",
@@ -143,6 +142,21 @@ APPROVAL_REQUIRED_FOR_ADMIN = _env_bool("APPROVAL_REQUIRED_FOR_ADMIN", True)
 # 绩效考核默认统计窗口（天）
 PERFORMANCE_WINDOW_DAYS = _env_int("PERFORMANCE_WINDOW_DAYS", 30)
 
+# ------------------------- 部署（前后端分离） -------------------------
+
+# 监听地址：本机调试 127.0.0.1；放到服务器上走反向代理时改成 0.0.0.0 或容器内网地址
+HOST = _env_str("HOST", "127.0.0.1")
+PORT = _env_int("PORT", 8000)
+# 是否由本服务顺带托管前端静态页：1=同域开发方便；0=纯 API（生产建议 0，前端交给 nginx/CDN）
+SERVE_FRONTEND = _env_bool("SERVE_FRONTEND", True)
+# 跨域前端来源白名单（逗号分隔，带协议、不带结尾斜杠）：前端在其他域名/端口时填这里
+# 例：CORS_ORIGINS=https://logi.example.com,https://admin.example.com
+CORS_ORIGINS = tuple(
+    x.strip().rstrip("/") for x in _env_str("CORS_ORIGINS").split(",") if x.strip()
+)
+# 环回地址（127.0.0.1 / localhost / ::1 任意端口）默认始终放行，方便本机前后端分离调试
+CORS_ALLOW_LOOPBACK = _env_bool("CORS_ALLOW_LOOPBACK", True)
+
 # ------------------------- 业务基线 -------------------------
 
 # 旺季月份（叠加旺季附加费与清关延误）
@@ -157,3 +171,4 @@ AGENCY_CLEARANCE_FEE = _env_int("AGENCY_CLEARANCE_FEE", 300)
 CURRENCY = "CNY"
 # 报价单导出目录
 QUOTE_DIR = PATHS["quotes"]
+

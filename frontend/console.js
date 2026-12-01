@@ -7,6 +7,9 @@
   const money = (v) =>
     v == null || v === "" ? "—" : Number(v).toLocaleString("zh-CN", { maximumFractionDigits: 2 });
   const pct = (v) => (v == null ? "—" : (Number(v) * 100).toFixed(2) + "%");
+  // 前后端分离：config.js 的 apiBase，留空即同域
+  const API_BASE = String((window.LOGI_CONFIG || {}).apiBase || "").replace(/\/+$/, "");
+  const apiUrl = (path) => (/^https?:\/\//.test(path) ? path : API_BASE + path);
 
   let me = { role: "normal", anonymous: true, account: null };
 
@@ -16,7 +19,7 @@
     if (o.body) headers["Content-Type"] = "application/json";
     const token = localStorage.getItem(TOKEN_KEY) || "";
     if (token) headers["X-Auth-Token"] = token;
-    const resp = await fetch(path, {
+    const resp = await fetch(apiUrl(path), {
       method: o.method || "GET",
       headers,
       body: o.body ? JSON.stringify(o.body) : undefined,

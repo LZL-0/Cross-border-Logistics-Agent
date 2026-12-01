@@ -369,18 +369,46 @@ data/quotes/quote_log.csv          新增 owner 列（老文件自动补列，�
 ## 8. 目录速查
 
 ```
-config.py            全局配置槽（路径/模型/权限/预算/业务基线）
+config.py            全局配置槽（路径/模型/权限/预算/业务基线/部署）
 server.py            FastAPI 入口与全部 HTTP 接口
 logistics_agent/
   core/              toolkit / dispatch / perception / cognition / constraint / reflection / telemetry / output，外加 live_feed（板块实时快照）、kb_sync（知识库周更）、kb_ingest（未收录品类候选）
   memory/            短期（会话 JSONL）与长期（偏好/事实）记忆
+  accounts/          三级账户：口令哈希、token 会话、会话归属
+  approvals.py       方案审批链（append-only）
+  performance.py     绩效考核（失误率 / 盈亏 / 活动量）
   tools/             knowledge / clearance / rates / shipment / catalog / document / realtime（16 个注册工具）
   Agents/            supervisor / plan / quote / clearance / compliance / summarizer
 data/knowledge/      countries / hs_codes / carriers / ports；market_baseline.json（周更行情基线）、hs_candidates.json（品类待审候选）
 data/knowledge/weekly/   每周候选更新（json + md），latest.json 指向最新一版
 data/knowledge/_backup/  每次 apply 前的快照备份
 data/telemetry/      live.jsonl 遥测 + market_cache.json 行情兜底缓存
-ui/                  index.html + app.js + style.css（原生，无构建）
+data/accounts/       accounts.json（账户）/ sessions.json（token）/ session_owner.jsonl（会话归属）
+data/approvals/      approvals.jsonl 审批单日志
+frontend/            index.html / console.html / app.js / console.js / config.js / style.css（纯静态，无构建链）
+deploy/              nginx.conf / systemd unit / 部署说明（前后端分离）
+debug_kit/           检修台（DEBUG_TOOLKIT=1 才挂载）
 ```
 
 更细的模块职责、数据流与设计取舍见 `struct.md`；版本变更见 `CHANGELOG.md`。
+
+---
+
+## 9. 前后端分离与部署
+
+前端已经拆成独立静态目录 `frontend/`，后端只提供 `/api/*`。**切换部署形态只改两处配置，不用改代码**：
+
+| 部署形态 | `frontend/config.js` | 后端 `.env` |
+|---|---|---|
+| 本机调试（后端顺带托管前端） | `apiBase: ""` | `SERVE_FRONTEND=1` |
+| 同域上线（nginx 托管静态 + 反代 `/api`） | `apiBase: ""` | `SERVE_FRONTEND=0` |
+| 跨域上线（前端 CDN，后端 api 域名） | `apiBase: "https://api.example.com"` | `SERVE_FRONTEND=0`、`CORS_ORIGINS=https://前端域名` |
+
+- 页面内所有资源与接口调用都走**相对路径 + `apiBase` 前缀**，`config.js` 是唯一改动点；
+- 写操作来源校验从「必须同源」改为**来源白名单**：同源、`CORS_ORIGINS` 命中、环回地址三者之一放行，
+  无 `Origin` 头的服务端调用照常可用；
+- `/api/config` 写接口收紧为**仅超级管理员**（公网暴露时这是能改 Key 去向的高危口）；
+- `DEBUG_TOOLKIT=0` 时 `/debug` 完全不挂载；
+- 监听地址由 `HOST`/`PORT` 控制，服务器上保持 `127.0.0.1:8000`，只让 nginx 对外。
+
+完整步骤（systemd、nginx、HTTPS、上线检查清单）见 [`deploy/README.md`](deploy/README.md)。

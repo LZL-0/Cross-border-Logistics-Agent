@@ -27,3 +27,14 @@ data/knowledge/hs_candidates.json
 Thumbs.db
 .idea/
 .vscode/
+
+# 打包产物
+dist/
+*.tar.gz
+
+# 账户与审批的运行时数据（口令哈希、会话 token、业务单据），只留在本机，不进仓库
+data/accounts/
+data/approvals/
+
+# 行情兜底缓存（运行时生成）
+data/telemetry/market_cache.json

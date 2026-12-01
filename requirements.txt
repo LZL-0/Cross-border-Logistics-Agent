@@ -5,3 +5,7 @@ pydantic>=2.5.0
 python-dotenv>=1.0.0
 python-multipart>=0.0.9   # /api/upload 表单上传所需
 openai>=1.30.0      # 可选：仅配置 LLM_API_KEY 时使用，兼容 DeepSeek / 通义
+
+# 网页抓取与集货商名录检索（consolidator.py / web.py 直接 import）
+httpx>=0.27.0
+beautifulsoup4>=4.12.0

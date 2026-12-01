@@ -1,0 +1,22 @@
+[Unit]
+Description=Cross-border Logistics Engine API (FastAPI/uvicorn)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# 按实际路径与用户改：代码放 /opt/logistics-engine，用独立用户运行
+User=www-data
+Group=www-data
+WorkingDirectory=/opt/logistics-engine
+EnvironmentFile=/opt/logistics-engine/.env
+# 只监听本机，公网入口交给 nginx
+ExecStart=/opt/logistics-engine/.venv/bin/python -m uvicorn server:app --host 127.0.0.1 --port 8000 --workers 1
+Restart=always
+RestartSec=5
+# 写盘目录（报价/审批/遥测/会话）必须可写
+ReadWritePaths=/opt/logistics-engine/data /opt/logistics-engine/.cache
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target

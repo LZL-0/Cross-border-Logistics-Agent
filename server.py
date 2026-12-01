@@ -6,13 +6,14 @@
 """
 
 import json
+import re
 import time
 from pathlib import Path
 from urllib.parse import urlparse
 
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
@@ -20,6 +21,9 @@ from config import (
     ACCOUNT_TOKEN_TTL,
     AGENT_PERMISSION_MODE,
     APPROVAL_REQUIRED_FOR_ADMIN,
+    CORS_ALLOW_LOOPBACK,
+    CORS_ORIGINS,
+    HOST,
     LLM_API_KEY,
     LLM_BASE_URL,
     LLM_MAX_TOKENS,
@@ -27,10 +31,12 @@ from config import (
     LLM_TEMPERATURE,
     MAX_TOOL_CALLS,
     PATHS,
+    PORT,
     REALTIME_ENABLED,
     REALTIME_TIMEOUT,
     ROOT,
     SEARCH_BASE_URL,
+    SERVE_FRONTEND,
     FX_BASE_URL,
     TOOL_NET_ALLOWLIST,
     TOOL_NET_POLICY,
@@ -49,7 +55,7 @@ from logistics_agent.tools.rates import compare_rates, list_carriers
 from logistics_agent.tools.realtime import fetch_page, fx_rate, scfi_index, search_web
 from logistics_agent.tools.shipment import export_quote, plan_shipment
 
-VERSION = "20261125"
+VERSION = "20261201"
 
 app = FastAPI(
     title="跨境物流引擎",
@@ -57,32 +63,52 @@ app = FastAPI(
     version=VERSION,
 )
 
+_LOOPBACK_ORIGIN = re.compile(r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$")
+_ALLOWED_ORIGINS = set(CORS_ORIGINS)
+
 app.add_middleware(
     CORSMiddleware,
-    # 只放行本机来源；页面由本服务同源托管，正常使用不依赖跨域。
-    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$",
-    allow_methods=["GET", "POST"],
+    # 前后端同域时用不到；分离部署时把前端域名填进 CORS_ORIGINS。
+    # 环回地址任意端口默认放行，方便本机「静态站 5173 + API 8000」调试。
+    allow_origins=list(CORS_ORIGINS),
+    allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$" if CORS_ALLOW_LOOPBACK else None,
+    allow_methods=["GET", "POST", "OPTIONS"],
     allow_headers=["Content-Type", "X-Auth-Token"],
+    max_age=600,
 )
 
 
+def _origin_allowed(origin: str, host: str) -> bool:
+    """写操作来源判定：同源 / 白名单 / 环回，三者之一才放行。"""
+    origin = (origin or "").strip().rstrip("/")
+    if not origin:
+        return True  # 非浏览器客户端（curl / 服务端调用）不带 Origin
+    netloc = urlparse(origin).netloc.lower()
+    if netloc and netloc == (host or "").lower():
+        return True
+    if origin in _ALLOWED_ORIGINS:
+        return True
+    return bool(CORS_ALLOW_LOOPBACK and _LOOPBACK_ORIGIN.match(origin))
+
+
 @app.middleware("http")
-async def _same_origin_guard(request, call_next):
-    """写操作只接受同源浏览器请求，挡住任意网页对本地 API 的跨源写入。"""
+async def _origin_guard(request, call_next):
+    """写操作只接受同源/白名单来源，挡住任意网页对 API 的跨源写入。
+
+    前后端分离后前端可能是另一个域名，因此判断依据从「必须同源」改为来源白名单；
+    没有 Origin 头的请求（curl、服务端脚本）不受影响。
+    """
     if request.method in {"POST", "PUT", "PATCH", "DELETE"}:
         origin = request.headers.get("origin")
-        if origin:
-            host = (request.headers.get("host") or "").lower()
-            netloc = urlparse(origin).netloc.lower()
-            if not netloc or netloc != host:
-                live.log("blocked_cross_origin", path=request.url.path, origin=origin[:80])
-                return JSONResponse(
-                    status_code=403,
-                    content={"ok": False, "error": "跨源写操作被拒绝：仅允许本机同源访问"},
-                )
+        if origin and not _origin_allowed(origin, request.headers.get("host") or ""):
+            live.log("blocked_cross_origin", path=request.url.path, origin=origin[:80])
+            return JSONResponse(
+                status_code=403,
+                content={"ok": False, "error": "跨源写操作被拒绝：来源不在 CORS_ORIGINS 白名单"},
+            )
     return await call_next(request)
 
-app.mount("/ui", StaticFiles(directory=str(PATHS["ui"])), name="ui")
+# 前端静态资源统一挂在根路径（见文件末尾），不再单独挂 /ui
 
 # 调试平面：仅 DEBUG_TOOLKIT=1 时挂载，正式包不加载
 from debug_kit.flags import DEBUG as _DEBUG  # noqa: E402
@@ -749,8 +775,14 @@ def read_config() -> dict:
 
 
 @app.post("/api/config")
-def save_config(payload: ConfigIn) -> dict:
-    """白名单内的配置写回 .env；不热更新，需重启服务。"""
+def save_config(payload: ConfigIn, request: Request) -> dict:
+    """白名单内的配置写回 .env；不热更新，需重启服务。
+
+    暴露到公网时这是高危写口（可改模型地址与 Key 去向），因此只允许超级管理员。
+    """
+    account = _principal(request)
+    if _role(account) != "super_admin":
+        return {"ok": False, "error": "仅超级管理员可改写配置"}
     env_path = ROOT / ".env"
     lines = env_path.read_text(encoding="utf-8").splitlines() if env_path.exists() else []
     updated, added = [], []
@@ -821,20 +853,51 @@ def _warm_live() -> None:
     threading.Thread(target=lambda: market(force=True), daemon=True).start()
 
 
-@app.get("/", response_class=HTMLResponse)
-def index() -> HTMLResponse:
-    html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
-    return HTMLResponse(html.replace("{{V}}", VERSION))
+_FRONTEND_DIR = PATHS["frontend"]
 
 
-@app.get("/console", response_class=HTMLResponse)
-def console_page() -> HTMLResponse:
+def _frontend_page(name: str) -> FileResponse:
+    """前端静态页（不再做 {{V}} 模板替换，版本号由 config.js 提供）。"""
+    return FileResponse(
+        _FRONTEND_DIR / name,
+        media_type="text/html; charset=utf-8",
+        headers={"Cache-Control": "no-cache"},
+    )
+
+
+@app.get("/", include_in_schema=False)
+def index():
+    if not SERVE_FRONTEND:
+        return JSONResponse(
+            {
+                "ok": True,
+                "service": "跨境物流引擎 API",
+                "version": VERSION,
+                "hint": "前端已分离部署：SERVE_FRONTEND=0，页面由 nginx/CDN 托管",
+                "docs": "/docs",
+            }
+        )
+    return _frontend_page("index.html")
+
+
+@app.get("/console", include_in_schema=False)
+@app.get("/console.html", include_in_schema=False)
+def console_page():
     """三级账户管理台：登录、子账户、审批、绩效考核。"""
-    html = (ROOT / "ui" / "console.html").read_text(encoding="utf-8")
-    return HTMLResponse(html.replace("{{V}}", VERSION))
+    if not SERVE_FRONTEND:
+        return JSONResponse({"ok": False, "error": "本服务未托管前端，请访问前端的 console.html"})
+    return _frontend_page("console.html")
+
+
+# 页面用相对路径引用 ./style.css、./app.js，浏览器会解析成 /style.css、/app.js，
+# 所以托管前端时把 frontend/ 整体兜底挂在根路径（最后注册，不遮蔽上面已有的 /api、/debug 等路由）。
+# 前端独立托管（nginx/CDN）时不需要这一段，SERVE_FRONTEND=0 即不挂载。
+if SERVE_FRONTEND:
+    app.mount("/", StaticFiles(directory=str(_FRONTEND_DIR)), name="frontend")
 
 
 if __name__ == "__main__":  # 手动运行时使用；正常请用 uvicorn server:app
     import uvicorn
 
-    uvicorn.run("server:app", host="127.0.0.1", port=8000, reload=False)
+    uvicorn.run("server:app", host=HOST, port=PORT, reload=False)
+

@@ -89,6 +89,9 @@
 
   /* ---------------- http ---------------- */
   const TOKEN_KEY = "logi_token";
+  // 前后端分离：config.js 里配 apiBase；同域部署留空即走相对路径
+  const API_BASE = String((window.LOGI_CONFIG || {}).apiBase || "").replace(/\/+$/, "");
+  const apiUrl = (path) => (/^https?:\/\//.test(path) ? path : API_BASE + path);
   function authHeaders(extra) {
     const token = localStorage.getItem(TOKEN_KEY) || "";
     const headers = Object.assign({}, extra || {});
@@ -96,12 +99,12 @@
     return headers;
   }
   async function getJSON(url) {
-    const resp = await fetch(url, { headers: authHeaders() });
+    const resp = await fetch(apiUrl(url), { headers: authHeaders() });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return resp.json();
   }
   async function postJSON(url, body) {
-    const resp = await fetch(url, {
+    const resp = await fetch(apiUrl(url), {
       method: "POST",
       headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
@@ -118,10 +121,10 @@
       const r = await getJSON("/api/auth/me");
       if (r.account) {
         box.innerHTML = `<span class="role-badge ${r.account.role}">${r.account.role_name} · ${r.account.display}</span>
-          <a class="tab-btn" href="/console">管理台</a>`;
+          <a class="tab-btn" href="./console.html">管理台</a>`;
       } else {
         box.innerHTML = `<span class="role-badge normal">匿名 · 普通用户</span>
-          <a class="tab-btn" href="/console">登录 / 管理台</a>`;
+          <a class="tab-btn" href="./console.html">登录 / 管理台</a>`;
       }
     } catch (err) {
       /* 身份接口不可用不影响主功能 */
@@ -307,7 +310,7 @@
             const list = await getJSON("/api/approvals?status=approved&kind=export");
             const entries = list.data.entries || [];
             if (!entries.length) {
-              toast("没有已通过的审批单：先去 /console 提交方案并确认，再回来导出");
+              toast("没有已通过的审批单：先去「登录 / 管理台」提交方案并确认，再回来导出");
               return;
             }
             const lines = entries.slice(0, 8).map((e) => `${e.id} · ${e.summary || e.submitter}`).join("\n");
@@ -317,7 +320,7 @@
           }
           const out = await postJSON("/api/export", payload);
           if (out.ok) toast(`已导出报价单 ${out.data.quote_id}`);
-          else if (out.need_approval) toast("管理员写操作需先审批：去 /console 提交并通过审批单，再带 approval_id 导出");
+          else if (out.need_approval) toast("管理员写操作需先审批：去「登录 / 管理台」提交并通过审批单，再带 approval_id 导出");
           else toast(`导出失败：${out.error}`);
         } catch (err) {
           toast(`导出失败：${err.message}`);
@@ -819,3 +822,4 @@
   refreshMarket();
   setInterval(() => refreshMarket(), 5 * 60 * 1000);
 })();
+

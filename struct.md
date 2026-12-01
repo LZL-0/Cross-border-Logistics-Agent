@@ -69,7 +69,8 @@ data/quotes/quote_log.csv        报价落盘（导出即写一行，`owner` 列
 data/accounts/                   accounts.json（账户，口令哈希）/ sessions.json（token）/ session_owner.jsonl（会话归属）
 data/approvals/approvals.jsonl   审批单 append-only 日志（submit / decide 两类行）
 data/telemetry/live.jsonl        遥测事件；market_cache.json 行情兜底缓存（上次成功值）
-ui/                              index.html + app.js + style.css + console.html/console.js（原生，无构建链）
+frontend/                        index.html + console.html + app.js + console.js + config.js + style.css（纯静态，无构建链）
+deploy/                          nginx.conf / logistics-engine.service / 部署说明
 debug_kit/                       检修台（DEBUG_TOOLKIT=1 才挂载）：reader 读盘 / router /api/debug/* / ui/debug.html
                                  · Token 三级查看：总对话 → 分对话 → 单次请求细节（工具/耗时/内容/token/报错）
                                  · 记忆页四栏（短期/知识库/长期/记忆工具）行点击弹层看全文；知识库走 /api/debug/knowledge_file
@@ -253,3 +254,24 @@ normal         免登录（可建号）      与改造前完全一致；登录�
 - 前端：`/console` 一页承载登录、账户管理（super）、审批台（admin/super）、绩效（super）；
   主看板顶部只加身份角标与入口，`app.js` 统一在请求头带 token，admin 导出时弹审批单选择。
 - 兼容性：`APPROVAL_REQUIRED_FOR_ADMIN=0` 可关掉管理员强制审批，退回原来的 confirm 逻辑。
+
+## 11 前后端分离
+
+```
+frontend/                     纯静态（html/css/js，无构建链），可整体丢给 nginx / 对象存储 / CDN
+  config.js                   唯一部署开关：apiBase（""=同域，跨域填后端地址）、version
+server.py                     只提供 /api/*；SERVE_FRONTEND=1 时把 frontend/ 兜底挂在根路径（/ 与 /console 出页面，./style.css 等相对资源随根路径命中）
+deploy/                       nginx.conf（同域反代 + 跨域示例）、systemd unit、上线检查清单
+```
+
+- 资源引用：页面里统一 `./style.css` / `./app.js` / `./console.html` 相对路径，接口走 `apiUrl()` = `apiBase + path`；
+  不再有 `{{V}}` 服务端模板替换，版本号从 `config.js` 取。
+- 跨域：`CORS_ORIGINS`（逗号分隔、带协议）决定 `Access-Control-Allow-Origin`；
+  `CORS_ALLOW_LOOPBACK=1` 时 `127.0.0.1/localhost/::1` 任意端口默认放行，方便本机 5173 + 8000 调试。
+- 写操作第二道：`_origin_guard` 对 POST/PUT/PATCH/DELETE 校验来源（同源 / 白名单 / 环回），
+  不合法直接 403 并写 `blocked_cross_origin` 遥测；无 `Origin` 的服务端脚本不受影响。
+- 部署形态：
+  - 同域：nginx 托管 `frontend/`，`/api/` 反代 `127.0.0.1:8000`，浏览器只看到一个域名，天然无 CORS；
+  - 跨域：后端 `SERVE_FRONTEND=0` + `CORS_ORIGINS=https://前端域名`，前端改 `config.js` 的 `apiBase`；
+  - 后端始终只监听 `127.0.0.1:8000`，公网入口交给 nginx；`--workers 1`（会话预算与登录计数在进程内）。
+- 安全边界：`/api/config` 写接口要求超级管理员；`DEBUG_TOOLKIT=0` 不挂 `/debug`；token 走 `X-Auth-Token`，线上必须 HTTPS。
