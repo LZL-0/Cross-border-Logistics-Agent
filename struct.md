@@ -41,6 +41,9 @@ logistics_agent/
 │  ├─ kb_ingest.py              未收录品类：联网检索→待审候选→确认进 auto_items / 周更复核落盘
 │  └─ output/formatter.py       统一返回体 build(answer, trace, agent) / error()
 ├─ memory/                       短期（会话轮次 JSONL）+ 长期（偏好/事实 KB）+ JSONL 落盘
+├─ accounts/store.py             三级账户：PBKDF2 口令、token 会话、会话→账户归属、登录限速
+├─ approvals.py                  方案审批链：submit → decide（append-only，写操作放行依据）
+├─ performance.py                绩效考核：失误率（遥测）+ 盈亏（审批单）+ 活动量，按账户聚合
 ├─ tools/                        领域能力（20 个工具，见 §4）
 │  ├─ knowledge.py               HS 查询、税则查表、目的国信息、compute_duty、required_docs
 │  ├─ consolidator.py            国内集货/头程货代：名录检索 find_consolidator、官网公开页 site_profile
@@ -62,9 +65,11 @@ logistics_agent/
 data/knowledge/                  countries.json / hs_codes.json（含 auto_items）/ carriers.json / ports.json / consolidators.json / hs_candidates.json（品类待审候选）
 data/knowledge/weekly/           每周候选更新 <stamp>.json|.md + latest.json（不入库）
 data/knowledge/_backup/          apply 前的 ports / market_baseline / hs_codes / hs_candidates 快照
-data/quotes/quote_log.csv        报价落盘（导出即写一行）
+data/quotes/quote_log.csv        报价落盘（导出即写一行，`owner` 列记录出单账户）
+data/accounts/                   accounts.json（账户，口令哈希）/ sessions.json（token）/ session_owner.jsonl（会话归属）
+data/approvals/approvals.jsonl   审批单 append-only 日志（submit / decide 两类行）
 data/telemetry/live.jsonl        遥测事件；market_cache.json 行情兜底缓存（上次成功值）
-ui/                              index.html + app.js + style.css（原生，无构建链）
+ui/                              index.html + app.js + style.css + console.html/console.js（原生，无构建链）
 debug_kit/                       检修台（DEBUG_TOOLKIT=1 才挂载）：reader 读盘 / router /api/debug/* / ui/debug.html
                                  · Token 三级查看：总对话 → 分对话 → 单次请求细节（工具/耗时/内容/token/报错）
                                  · 记忆页四栏（短期/知识库/长期/记忆工具）行点击弹层看全文；知识库走 /api/debug/knowledge_file
@@ -220,3 +225,31 @@ uvicorn server:app --port 8000   # 首页 200、/api/stats、/api/quote、/api/p
 检索专项：`/api/realtime/search?q=美国%20清关%20关税` 应 `engine=news`、`count≥3`，条目带
 `score/host/published`；`news.so.com` 是主通道，`so.com` 网页结果页被风控时不要当成故障——
 过滤器会丢噪声、由 RSS 补位；`/api/realtime/search` 失败串里能看到「已过滤 N 条跑题结果」。
+
+## 10 三级账户、审批与考核
+
+```
+角色           进入方式            能力
+super_admin    /console 登录       建 admin/normal 子账户、停用/启用、重置口令、看绩效、可审批
+admin          /console 登录       全部业务能力 + 审批权；导出/写库前必须有已通过审批单
+normal         免登录（可建号）      与改造前完全一致；登录只多一条会话归属
+```
+
+- 账户：`data/accounts/accounts.json`，口令 PBKDF2-SHA256（12 万次迭代），不存明文；
+  首次启动 `ensure_bootstrap()` 建超级管理员，口令取 `.env`，没配就随机写 `bootstrap_secret.txt`。
+- 会话：`data/accounts/sessions.json`，`X-Auth-Token` 解析，默认 12 小时；停用账户/改密即撤销该账户全部 token；
+  登录失败 5 次锁 10 分钟（进程内计数）。
+- 写操作闸门 `_gate_write(account, approval_id, kind)`：
+  - normal / 匿名 → 直接放行（沿用原 `confirm=true` 逻辑）；
+  - admin / super_admin → 必须 `approvals.approved_entry(id, kind)` 命中，否则 `need_approval`；
+  - 放行时返回 `owner`，写进 `quote_log.csv`，用于「谁的单谁背指标」。
+- 审批单 `data/approvals/approvals.jsonl` append-only：`submit` 行 + `decide` 行，读取时按 id 折叠，
+  任何一次结论都不可覆盖；`/api/approvals` 对 normal 只回本人提交的单。
+- 绩效 `performance.compute()`：
+  - 失误率 = 失败工具调用 / 工具调用总数，按 `session_owner.jsonl` 把遥测事件归属到账户；
+    角色越权、约束拦截、预算耗尽单列 `denied`；
+  - 盈亏 = 已通过审批的报价单：对客运费 − 承运商运费，税费与代理费代收代付不计；
+  - 无样本返回 `null` 并在 `notes` 写原因；`llm_error` 不带会话字段，故不归属到个人。
+- 前端：`/console` 一页承载登录、账户管理（super）、审批台（admin/super）、绩效（super）；
+  主看板顶部只加身份角标与入口，`app.js` 统一在请求头带 token，admin 导出时弹审批单选择。
+- 兼容性：`APPROVAL_REQUIRED_FOR_ADMIN=0` 可关掉管理员强制审批，退回原来的 confirm 逻辑。

@@ -25,6 +25,7 @@ QUOTE_FIELDS = [
     "landed_total",
     "eta_date",
     "note",
+    "owner",
 ]
 
 
@@ -117,8 +118,9 @@ def read_csv(path: Path, fields: list[str] | None = None) -> list[dict]:
         with open(path, "r", encoding="utf-8-sig", newline="") as f:
             rows = [dict(row) for row in csv.DictReader(f)]
     if fields:
-        return [{k: row.get(k, "") for k in fields} for row in rows]
-    return rows
+        # 老文件缺列时 DictReader 会补 None，这里统一成空串，避免下游 str(None)
+        return [{k: ("" if row.get(k) is None else row.get(k)) for k in fields} for row in rows]
+    return [{k: ("" if v is None else v) for k, v in row.items()} for row in rows]
 
 
 def append_rows(path: Path, rows: list[dict], fields: list[str] | None = None) -> int:

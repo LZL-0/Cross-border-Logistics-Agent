@@ -335,3 +335,16 @@ td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
   .bubble { max-width: 92%; }
   table { font-size: 11.5px; }
 }
+
+/* 三级账户角标 */
+.role-badge {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.role-badge.normal { color: var(--accent-2); border-color: rgba(47, 214, 165, .4); }
+.role-badge.admin { color: var(--accent); border-color: rgba(77, 154, 255, .5); }
+.role-badge.super_admin { color: var(--warn); border-color: rgba(255, 180, 84, .5); }

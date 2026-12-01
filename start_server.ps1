@@ -13,7 +13,18 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
-$python = 'D:\Application\ToolsInComputer\anaconda\python.exe'
+
+# 自动挑选可用解释器：优先项目自带 .venv，其次系统 Python 3.13
+$candidates = @(
+    (Join-Path $root '.venv\Scripts\python.exe'),
+    'D:\Python3.13.7\python.exe'
+)
+$python = $candidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if (-not $python) {
+    Write-Host "未找到可用的 Python 解释器（已查找：$($candidates -join '、')）"
+    exit 1
+}
+
 $port = 8000
 $taskName = 'LogisticsEngineDebug'
 $logDir = Join-Path $root '.cache\logs'
@@ -68,6 +79,7 @@ if ($running) {
 }
 
 New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+New-Item -ItemType Directory -Force -Path (Join-Path $root '.cache\temp') | Out-Null
 $env:PYTHONPATH = "$root\.cache\pylibs;$root"
 $env:TEMP = "$root\.cache\temp"
 $env:TMP = "$root\.cache\temp"

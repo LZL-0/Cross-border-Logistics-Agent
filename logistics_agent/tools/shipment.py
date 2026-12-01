@@ -190,8 +190,12 @@ def export_quote(
     eta_date: str = "",
     note: str = "",
     confirm: bool = False,
+    owner: str = "",
 ) -> dict:
-    """导出一张报价单到 data/quotes/quote_log.csv（写操作，plan 模式需 confirm=true）。"""
+    """导出一张报价单到 data/quotes/quote_log.csv（写操作，plan 模式需 confirm=true）。
+
+    owner 记录出单账户，供绩效盈亏统计回溯；匿名/普通用户为空串。
+    """
     country_entry = resolve_country(country)
     if not country_entry:
         raise ValueError(f"未识别的目的国：{country}")
@@ -212,6 +216,7 @@ def export_quote(
         "landed_total": round(float(landed_total or 0), 2),
         "eta_date": eta_date,
         "note": str(note)[:200],
+        "owner": str(owner or "")[:40],
     }
     append_rows(PATHS["quote_log"], [row], QUOTE_FIELDS)
     return {

@@ -10,14 +10,16 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
-from fastapi import FastAPI, File, UploadFile
+from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
 from config import (
+    ACCOUNT_TOKEN_TTL,
     AGENT_PERMISSION_MODE,
+    APPROVAL_REQUIRED_FOR_ADMIN,
     LLM_API_KEY,
     LLM_BASE_URL,
     LLM_MAX_TOKENS,
@@ -33,9 +35,12 @@ from config import (
     TOOL_NET_ALLOWLIST,
     TOOL_NET_POLICY,
 )
+from logistics_agent import approvals, performance
+from logistics_agent.accounts import store as accounts
 from logistics_agent.Agents import Supervisor
 from logistics_agent.core.constraint.layer import check_tool_call
 from logistics_agent.core.dispatch.orchestrator import Orchestrator
+from logistics_agent.core.perception.session import ensure_session
 from logistics_agent.core.telemetry import live
 from logistics_agent.tools.catalog import quote_rows
 from logistics_agent.tools.clearance import estimate_clearance, port_status
@@ -57,7 +62,7 @@ app.add_middleware(
     # 只放行本机来源；页面由本服务同源托管，正常使用不依赖跨域。
     allow_origin_regex=r"^https?://(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$",
     allow_methods=["GET", "POST"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Auth-Token"],
 )
 
 
@@ -112,6 +117,232 @@ SUPERVISOR = Supervisor()
 ORCHESTRATOR = Orchestrator(SUPERVISOR)
 
 
+# ------------------------- 三级账户：鉴权 -------------------------
+
+
+def _principal(request: Request) -> dict | None:
+    """从 X-Auth-Token 解析当前账户；匿名返回 None（视同 normal）。"""
+    return accounts.resolve_token(request.headers.get("x-auth-token", ""))
+
+
+def _role(account: dict | None) -> str:
+    return (account or {}).get("role", "normal")
+
+
+def _gate_write(account: dict | None, approval_id: str, kind: str) -> tuple[bool, str, str]:
+    """写操作闸门。
+
+    - normal / 匿名：沿用现有 confirm 逻辑，直接放行，行为不变；
+    - admin / super_admin：必须先有同类型、已通过的审批单；
+    - 放行时返回归属账户名（写进 quote_log.owner，供绩效考核）。
+    """
+    if not account or account.get("role") == "normal":
+        return True, "normal：沿用现有 confirm 逻辑", (account or {}).get("username", "")
+    if not APPROVAL_REQUIRED_FOR_ADMIN:
+        return True, "已关闭管理员强制审批（APPROVAL_REQUIRED_FOR_ADMIN=0）", account["username"]
+    entry = approvals.approved_entry(approval_id, kind=kind)
+    if not entry:
+        return (
+            False,
+            f"管理员写操作需先提交审批单并通过：POST /api/approvals → POST /api/approvals/{'{id}'}/decide（kind={kind}）",
+            "",
+        )
+    # 谁的单谁背指标：用别人提交且已通过的单出单时，归属仍记提交人
+    owner = entry.get("submitter") or account["username"]
+    if owner == "anonymous":
+        owner = account["username"]
+    return True, f"审批单 {entry['id']} 已通过", owner
+
+
+class LoginIn(BaseModel):
+    username: str = Field(..., min_length=1, max_length=32)
+    password: str = Field(..., min_length=1, max_length=128)
+
+
+@app.post("/api/auth/login")
+def api_login(payload: LoginIn) -> dict:
+    account, error = accounts.authenticate(payload.username, payload.password)
+    if not account:
+        live.log("login_failed", username=payload.username[:32], error=error)
+        return {"ok": False, "error": error}
+    token = accounts.issue_token(account)
+    live.log("login", username=account["username"], role=account["role"])
+    return {
+        "ok": True,
+        "token": token,
+        "expires_in": ACCOUNT_TOKEN_TTL,
+        "account": accounts.public_account(account),
+    }
+
+
+@app.post("/api/auth/logout")
+def api_logout(request: Request) -> dict:
+    token = request.headers.get("x-auth-token", "")
+    return {"ok": accounts.revoke_token(token)}
+
+
+@app.get("/api/auth/me")
+def api_me(request: Request) -> dict:
+    account = _principal(request)
+    return {
+        "ok": True,
+        "anonymous": account is None,
+        "role": _role(account),
+        "account": accounts.public_account(account),
+    }
+
+
+@app.get("/api/accounts")
+def api_accounts(request: Request, role: str = "", status: str = "") -> dict:
+    account = _principal(request)
+    if _role(account) != "super_admin":
+        return {"ok": False, "error": "仅超级管理员可查看账户列表"}
+    return {
+        "ok": True,
+        "data": {
+            "summary": accounts.summary(),
+            "accounts": accounts.list_accounts(role=role or None, status=status or None),
+        },
+    }
+
+
+class AccountIn(BaseModel):
+    username: str = Field(..., min_length=3, max_length=24)
+    password: str = Field(..., min_length=8, max_length=128)
+    role: str = Field("admin", max_length=12)
+    display: str = Field("", max_length=24)
+    note: str = Field("", max_length=120)
+
+
+@app.post("/api/accounts")
+def api_account_create(payload: AccountIn, request: Request) -> dict:
+    account = _principal(request)
+    if _role(account) != "super_admin":
+        return {"ok": False, "error": "仅超级管理员可创建子账户"}
+    created, error = accounts.create_account(
+        username=payload.username,
+        password=payload.password,
+        role=payload.role,
+        display=payload.display,
+        created_by=account["username"],
+        note=payload.note,
+    )
+    if not created:
+        return {"ok": False, "error": error}
+    live.log("account_create", username=created["username"], role=created["role"], by=account["username"])
+    return {"ok": True, "data": created}
+
+
+@app.post("/api/accounts/{username}/status")
+def api_account_status(username: str, request: Request, status: str = "active") -> dict:
+    account = _principal(request)
+    if _role(account) != "super_admin":
+        return {"ok": False, "error": "仅超级管理员可停用/启用账户"}
+    result, error = accounts.set_status(username, status, operator=account["username"])
+    if not result:
+        return {"ok": False, "error": error}
+    live.log("account_status", username=username, status=status, by=account["username"])
+    return {"ok": True, "data": result}
+
+
+@app.post("/api/accounts/{username}/password")
+def api_account_password(username: str, request: Request, password: str = "") -> dict:
+    account = _principal(request)
+    if _role(account) != "super_admin":
+        return {"ok": False, "error": "仅超级管理员可重置口令"}
+    result, error = accounts.reset_password(username, password, operator=account["username"])
+    if not result:
+        return {"ok": False, "error": error}
+    live.log("account_password", username=username, by=account["username"])
+    return {"ok": True, "data": result}
+
+
+# ------------------------- 审批链 -------------------------
+
+
+class ApprovalIn(BaseModel):
+    kind: str = Field("export", max_length=12)
+    payload: dict = {}
+    summary: str = Field("", max_length=160)
+    cost: float = Field(0, ge=0, le=1_000_000_000)
+    customer_price: float = Field(0, ge=0, le=1_000_000_000)
+    note: str = Field("", max_length=200)
+
+
+class DecideIn(BaseModel):
+    action: str = Field(..., max_length=12)
+    note: str = Field("", max_length=200)
+    customer_price: float | None = None
+
+
+@app.post("/api/approvals")
+def api_approval_submit(payload: ApprovalIn, request: Request) -> dict:
+    account = _principal(request)
+    entry = approvals.submit(
+        kind=payload.kind,
+        payload=payload.payload,
+        submitter=(account or {}).get("username", "anonymous"),
+        submitter_role=_role(account),
+        summary=payload.summary,
+        cost=payload.cost,
+        customer_price=payload.customer_price,
+        note=payload.note,
+    )
+    live.log("approval_submit", id=entry["id"], approval_kind=entry["kind"], submitter=entry["submitter"])
+    return {"ok": True, "data": entry}
+
+
+@app.get("/api/approvals")
+def api_approvals(request: Request, status: str = "", kind: str = "", limit: int = 100) -> dict:
+    account = _principal(request)
+    role = _role(account)
+    submitter = None
+    if role not in ("admin", "super_admin"):
+        # 普通用户/匿名只能看自己提交的单子
+        submitter = (account or {}).get("username", "anonymous")
+    rows = approvals.list_entries(status=status or None, kind=kind or None, submitter=submitter, limit=limit)
+    return {
+        "ok": True,
+        "data": {
+            "role": role,
+            "pending": approvals.stats(submitter=submitter if submitter else None)["pending"],
+            "entries": rows,
+        },
+    }
+
+
+@app.post("/api/approvals/{entry_id}/decide")
+def api_approval_decide(entry_id: str, payload: DecideIn, request: Request) -> dict:
+    account = _principal(request)
+    if _role(account) not in ("admin", "super_admin"):
+        return {"ok": False, "error": "仅管理员或超级管理员可确认方案"}
+    entry, error = approvals.decide(
+        entry_id=entry_id,
+        action=payload.action,
+        decider=account["username"],
+        decider_role=account["role"],
+        note=payload.note,
+        customer_price=payload.customer_price,
+    )
+    if not entry:
+        return {"ok": False, "error": error}
+    live.log("approval_decide", id=entry_id, decision=payload.action, by=account["username"])
+    return {"ok": True, "data": entry}
+
+
+# ------------------------- 绩效考核 -------------------------
+
+
+@app.get("/api/performance")
+def api_performance(request: Request, account: str = "", days: int = 0) -> dict:
+    me = _principal(request)
+    if _role(me) != "super_admin":
+        return {"ok": False, "error": "仅超级管理员可查看绩效考核"}
+    if account:
+        return performance.compute(account, days or None)
+    return performance.overview(days or None)
+
+
 class AskIn(BaseModel):
     text: str = Field("", max_length=5000)
     session_id: str | None = None
@@ -155,6 +386,7 @@ class ExportIn(BaseModel):
     landed_total: float = Field(0, ge=0, le=1_000_000_000)
     eta_date: str = Field("", max_length=40)
     note: str = Field("", max_length=200)
+    approval_id: str = Field("", max_length=40)
 
 
 def _guard(fn, *args, **kwargs):
@@ -167,11 +399,15 @@ def _guard(fn, *args, **kwargs):
 
 
 @app.post("/api/ask")
-def ask(payload: AskIn) -> dict:
+def ask(payload: AskIn, request: Request) -> dict:
     """一次问答：Supervisor 规则路由 → 业务智能体 → 统一结构。"""
     if not (payload.text or "").strip():
         return {"answer": "请输入内容。", "trace": [], "agent": "supervisor"}
-    result = ORCHESTRATOR.handle(payload.text, payload.session_id)
+    account = _principal(request)
+    sid = ensure_session(payload.session_id)
+    result = ORCHESTRATOR.handle(payload.text, sid)
+    if account:  # 登录用户的会话归属到账户，绩效考核按会话回溯
+        accounts.record_session(sid, account)
     if _DEBUG:  # 调试平面内存记录，未开启时零开销
         from debug_kit import recorder
 
@@ -203,9 +439,14 @@ def api_clearance(payload: ClearanceIn) -> dict:
 
 
 @app.post("/api/export")
-def api_export(payload: ExportIn) -> dict:
-    """导出报价单：同样走约束层（危险写 + confirm）。"""
-    args = {**payload.model_dump(), "confirm": True}
+def api_export(payload: ExportIn, request: Request) -> dict:
+    """导出报价单：normal 沿用 confirm 逻辑；admin/super 需已通过的审批单。"""
+    account = _principal(request)
+    ok, reason, owner = _gate_write(account, payload.approval_id, "export")
+    if not ok:
+        return {"ok": False, "need_approval": True, "error": reason}
+    args = {**payload.model_dump(), "confirm": True, "owner": owner}
+    args.pop("approval_id", None)
     ok, reason = check_tool_call("shipment.export_quote", args)
     if not ok:
         return {"ok": False, "error": reason}
@@ -350,10 +591,17 @@ def api_kb_history(limit: int = 12) -> dict:
 
 
 @app.post("/api/kb/apply")
-def api_kb_apply(confirm: bool = False) -> dict:
-    """确认写入：备份后覆盖 ports.json / market_baseline.json / 品类 auto_items。"""
+def api_kb_apply(request: Request, confirm: bool = False, approval_id: str = "") -> dict:
+    """确认写入：备份后覆盖 ports.json / market_baseline.json / 品类 auto_items。
+
+    管理员需先有已通过的 kb 类审批单（普通/匿名沿用现有 confirm）。
+    """
     from logistics_agent.core.kb_sync import apply_latest
 
+    account = _principal(request)
+    ok, reason, _owner = _gate_write(account, approval_id, "kb")
+    if not ok:
+        return {"ok": False, "need_approval": True, "error": reason}
     result = apply_latest(confirm=confirm)
     if not result.get("ok"):
         return {"ok": False, "error": result.get("error", "写入失败")}
@@ -372,10 +620,16 @@ def api_kb_candidates(status: str = "pending", limit: int = 50) -> dict:
 
 
 @app.post("/api/kb/candidates/confirm")
-def api_kb_confirm(id: str = "", hs: str = "", name: str = "", note: str = "") -> dict:
+def api_kb_confirm(
+    request: Request, id: str = "", hs: str = "", name: str = "", note: str = "", approval_id: str = ""
+) -> dict:
     """确认候选写入知识库（hs_codes.json 的 auto_items），可选改 HS 或补备注。"""
     from logistics_agent.core.kb_ingest import review
 
+    account = _principal(request)
+    ok, reason, _owner = _gate_write(account, approval_id, "kb")
+    if not ok:
+        return {"ok": False, "need_approval": True, "error": reason}
     selector = id or hs or name
     return _guard(review, selector, action="confirm", note=(note or (f"确认 HS={hs}" if hs else "")).strip())
 
@@ -546,9 +800,17 @@ def debug_tail(n: int = 30) -> dict:
 
 @app.on_event("startup")
 def _warm_live() -> None:
-    """启动时后台预热行情（SCFI + 汇率）、挂知识库周更定时器。"""
+    """启动时预热行情（SCFI + 汇率）、挂知识库周更定时器、初始化超级管理员。"""
     from logistics_agent.core.kb_sync import start_scheduler
 
+    bootstrap = accounts.ensure_bootstrap()
+    if bootstrap:
+        live.log(
+            "bootstrap_account",
+            username=bootstrap["username"],
+            generated=bootstrap["generated"],
+            secret_file=bootstrap["secret_file"],
+        )
     start_scheduler()
     if not REALTIME_ENABLED:
         return
@@ -562,6 +824,13 @@ def _warm_live() -> None:
 @app.get("/", response_class=HTMLResponse)
 def index() -> HTMLResponse:
     html = (ROOT / "ui" / "index.html").read_text(encoding="utf-8")
+    return HTMLResponse(html.replace("{{V}}", VERSION))
+
+
+@app.get("/console", response_class=HTMLResponse)
+def console_page() -> HTMLResponse:
+    """三级账户管理台：登录、子账户、审批、绩效考核。"""
+    html = (ROOT / "ui" / "console.html").read_text(encoding="utf-8")
     return HTMLResponse(html.replace("{{V}}", VERSION))
 
 

@@ -131,6 +131,18 @@ MAX_TOOL_CALLS = _env_int("MAX_TOOL_CALLS", 12)
 REACT_MAX_ROUNDS = _env_int("REACT_MAX_ROUNDS", 6)
 CONTEXT_CHAR_BUDGET = _env_int("CONTEXT_CHAR_BUDGET", 6000)
 
+# ------------------------- 三级账户与审批 -------------------------
+
+# 首次启动自动创建的超级管理员（口令只从 .env 读，不在代码里写死）
+SUPER_ADMIN_USER = _env_str("SUPER_ADMIN_USER", "superadmin")
+SUPER_ADMIN_PASSWORD = _env_str("SUPER_ADMIN_PASSWORD")
+# 登录 token 有效期（秒），默认 12 小时
+ACCOUNT_TOKEN_TTL = _env_int("ACCOUNT_TOKEN_TTL", 12 * 3600)
+# 管理员写操作是否强制审批（1=强制，0=退回现有 confirm 逻辑）
+APPROVAL_REQUIRED_FOR_ADMIN = _env_bool("APPROVAL_REQUIRED_FOR_ADMIN", True)
+# 绩效考核默认统计窗口（天）
+PERFORMANCE_WINDOW_DAYS = _env_int("PERFORMANCE_WINDOW_DAYS", 30)
+
 # ------------------------- 业务基线 -------------------------
 
 # 旺季月份（叠加旺季附加费与清关延误）

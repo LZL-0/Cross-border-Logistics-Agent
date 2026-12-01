@@ -32,6 +32,7 @@
 | 板块实时 | 比价/清关/合规/方案四页各有「实时参考」块（行情 + 汇率折算 + 板块资讯），页面顶部常驻全局行情条 |
 | 知识库周更 | 每周生成行情基线 + 口岸时效 + 自动收录品类复核候选，人工确认后备份落盘；未收录品类自动联网收录为待审候选 |
 | 可观测 | 每一步工具调用进 trace（轮次/工具/状态/参数/结果摘要），遥测写 `data/telemetry/live.jsonl` |
+| 三级账户 | `super_admin` 建子账户并考核；`admin` 有审批权、写操作需先确认方案；`normal` 免登录，行为与改造前一致 |
 
 ---
 
@@ -174,6 +175,51 @@ schtasks /create /sc weekly /d FRI /st 18:30 /tn "跨境物流引擎-知识库�
 
 ---
 
+## 2.6 三级账户与方案审批（super_admin / admin / normal）
+
+三级角色，**normal 完全沿用原有体验**：不登录也能用全部功能，导出仍走原来的 `confirm` 逻辑。
+
+| 角色 | 怎么进入 | 能做什么 |
+|---|---|---|
+| `super_admin` 超级管理员 | `/console` 登录 | 创建 admin/normal 子账户、停用/启用、重置口令；查看 admin 的失误率与盈亏；可审批方案 |
+| `admin` 管理员 | `/console` 登录 | 全部业务能力 + 方案审批；**导出报价单 / 写知识库前必须先提交审批单并通过** |
+| `normal` 普通用户 | 免登录（也可建号登录） | 与改造前完全一致；登录后仅多一条「会话归属」，用于被考核时统计 |
+
+**初始化**：首次启动自动创建超级管理员。口令优先取 `.env` 的 `SUPER_ADMIN_USER` / `SUPER_ADMIN_PASSWORD`；
+没配置就随机生成，写进 `data/accounts/bootstrap_secret.txt`（拿到后请写回 `.env` 并删除该文件）。
+
+**审批流程（admin 的两步确认）**
+
+1. `POST /api/approvals` 提交方案（`kind=export` 时带成本 `cost` 与对客价 `customer_price`）；
+2. `POST /api/approvals/{id}/decide` 确认（`action=approved`，通过时可改对客价）；
+3. 导出时带 `approval_id` 才放行 —— 管理员没有已通过的单子，`/api/export` 直接返回
+   `{"ok":false,"need_approval":true}`。
+
+审批日志是 append-only（`data/approvals/approvals.jsonl`），每次决定都留痕，不可覆盖。
+
+**绩效考核口径（`/api/performance`，仅 super_admin）**
+
+| 指标 | 计算方式 | 数据来源 |
+|---|---|---|
+| 失误率 | 失败工具调用 ÷ 工具调用总数；被角色/约束/预算拦截的单独列 `denied` | `data/telemetry/live.jsonl`，按会话归属到账户 |
+| 盈亏 | 对客运费收入 − 承运商运费成本；税费、代理清关费属代收代付不计毛利 | 已通过审批的报价单 |
+| 审批质量 | 驳回率 = 驳回 ÷ 已决；另附平均确认耗时 | `data/approvals/approvals.jsonl` |
+| 活动量 | 会话数、问答次数、落盘报价数与金额 | `session_owner.jsonl` + `quote_log.csv` 的 `owner` 列 |
+
+**没有样本时返回 `null` 并说明原因，不做估算**；`llm_error` 事件未带会话字段，无法归属到个人，故不计入失误率（明细里会注明）。
+
+**数据落点**
+
+```
+data/accounts/accounts.json        账户（口令只存 PBKDF2-SHA256 哈希）
+data/accounts/sessions.json        登录 token（默认 12 小时，登录失败 5 次锁 10 分钟）
+data/accounts/session_owner.jsonl  会话 → 账户 归属（绩效考核用）
+data/approvals/approvals.jsonl     审批单 append-only 日志
+data/quotes/quote_log.csv          新增 owner 列（老文件自动补列，空值=匿名）
+```
+
+---
+
 ## 3. HTTP 接口
 
 | 方法 | 路径 | 用途 |
@@ -207,6 +253,18 @@ schtasks /create /sc weekly /d FRI /st 18:30 /tn "跨境物流引擎-知识库�
 | POST | `/api/kb/candidates/confirm` | 确认候选入库（`id` + 可改 `hs` + `note`） |
 | POST | `/api/kb/candidates/reject` | 忽略候选（`id`，7 天内不再自动检索） |
 | POST | `/api/kb/ingest` | 手动检索收录一个未收录品类（`keyword`） |
+| POST | `/api/auth/login` | 登录，返回 `token`（后续请求带 `X-Auth-Token`）与账户信息 |
+| POST | `/api/auth/logout` | 注销当前 token |
+| GET | `/api/auth/me` | 当前身份（匿名返回 `account:null`，角色视同 normal） |
+| GET | `/api/accounts` | 账户列表 + 角色汇总（仅 super_admin） |
+| POST | `/api/accounts` | 创建 admin/normal 子账户（仅 super_admin；不能创建第二个 super_admin） |
+| POST | `/api/accounts/{username}/status` | 停用/启用（`status=disabled/active`，停用即撤销该账户全部会话） |
+| POST | `/api/accounts/{username}/password` | 重置口令（`password=...`，旧会话失效） |
+| POST | `/api/approvals` | 提交审批单（`kind=export/kb/plan/other`、`payload`、`cost`、`customer_price`） |
+| GET | `/api/approvals` | 审批列表（admin/super 看全部，normal/匿名只看自己提交的） |
+| POST | `/api/approvals/{id}/decide` | 确认方案（`action=approved/rejected`、`note`、`customer_price`） |
+| GET | `/api/performance` | 绩效考核：`account=xxx` 看单个账户，不传看所有 admin 汇总（仅 super_admin） |
+| GET | `/console` | 账户与审批台页面（登录、子账户、审批、绩效） |
 | GET | `/api/realtime/health` | 模型 / 检索 / 汇率 / SCFI 四段自检 |
 | GET | `/` | 单页看板（`{{V}}` 替换为版本号） |
 

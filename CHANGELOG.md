@@ -1,5 +1,40 @@
 # CHANGELOG
 
+## 20261201（三级账户 + 方案审批 + 绩效考核）
+
+### 新增
+- **三级账户 `logistics_agent/accounts/store.py`**：`super_admin` / `admin` / `normal`。
+  口令 PBKDF2-SHA256（12 万次迭代，随机盐），不存明文；token 默认 12 小时，存 `data/accounts/sessions.json`；
+  登录失败 5 次锁 10 分钟；停用账户或改密立即撤销该账户全部 token。
+  首次启动自动创建超级管理员（口令取 `.env`，未配则随机生成并写 `data/accounts/bootstrap_secret.txt`）。
+- **方案审批链 `logistics_agent/approvals.py`**：`submit → decide` 两步，append-only JSONL，
+  每次结论留痕不可覆盖；支持 `kind=export/kb/plan/other`、成本与对客报价。
+- **绩效考核 `logistics_agent/performance.py`**：按账户统计失误率（失败工具调用 ÷ 工具调用总数，
+  越权/约束/预算拦截单列）、盈亏（对客运费 − 承运商运费，税前口径）、审批驳回率、活动量；
+  无样本返回 `null` 并写明原因，不做估算。
+- **接口**：`/api/auth/login|logout|me`、`/api/accounts`（创建/停用/改密，仅 super_admin）、
+  `/api/approvals`（提交/列表/确认）、`/api/performance`（仅 super_admin）、`/console` 管理台页面。
+- **管理台前端** `ui/console.html` + `ui/console.js`：登录、账户管理、审批台、绩效看板；
+  主看板顶部加身份角标与入口，请求统一带 `X-Auth-Token`。
+
+### 变更
+- **写操作闸门**：`/api/export`、`/api/kb/apply`、`/api/kb/candidates/confirm` 对 admin/super_admin
+  强制要求已通过的审批单（`approval_id`），否则返回 `need_approval`；normal/匿名**行为完全不变**，
+  仍走原来的 `confirm=true`。开关 `APPROVAL_REQUIRED_FOR_ADMIN=0` 可整体关闭。
+- `quote_log.csv` 新增 `owner` 列（老文件自动补列，空值=匿名出单），用于绩效归属。
+- `/api/ask` 对登录用户记录会话归属（`data/accounts/session_owner.jsonl`），匿名不记录。
+- `config.py` 新增 `SUPER_ADMIN_USER / SUPER_ADMIN_PASSWORD / ACCOUNT_TOKEN_TTL /
+  APPROVAL_REQUIRED_FOR_ADMIN / PERFORMANCE_WINDOW_DAYS`，`.env.example` 同步。
+
+### 修复
+- `live.log("approval_submit", kind=...)` 与 `log(kind, **data)` 的位置参数冲突导致 500，已改名 `approval_kind`。
+- `read_csv` 对老文件缺失列返回 `None`，统一转空串，避免下游 `str(None)` 污染。
+
+### 兼容性
+- 未登录访问视同 `normal`，主站功能、导出流程、知识库页面均无变化；
+- 绩效只能统计**登录后**产生的会话，匿名问答不归属任何账户。
+
+
 ## 20261125（服务端加固 + 运输方式归一化 + APK 1.1.0）
 
 ### 修复

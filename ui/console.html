@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>账户与审批台 · 跨境物流引擎</title>
+  <link rel="stylesheet" href="/ui/style.css?v={{V}}" />
+  <style>
+    .top .who { margin-left: auto; display: flex; gap: 10px; align-items: center; font-size: 12.5px; }
+    .role-badge { padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); color: var(--muted); }
+    .role-badge.super_admin { color: var(--warn); border-color: rgba(255,180,84,.5); }
+    .role-badge.admin { color: var(--accent); border-color: rgba(77,154,255,.5); }
+    .role-badge.normal { color: var(--accent-2); border-color: rgba(47,214,165,.4); }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--muted); font-weight: 500; white-space: nowrap; }
+    .num { font-variant-numeric: tabular-nums; }
+    .ok { color: var(--accent-2); }
+    .bad { color: var(--danger); }
+    .warn { color: var(--warn); }
+    .hidden { display: none !important; }
+    .hintline { color: var(--muted); font-size: 12px; }
+    .kv { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; }
+    .kv div { background: var(--panel-2); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+    .kv b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+    .kv span { color: var(--muted); font-size: 12px; }
+    .row-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  </style>
+</head>
+<body>
+  <header class="top">
+    <div class="brand">
+      账户与审批台
+      <span>三级账户 · 方案确认 · 绩效考核</span>
+    </div>
+    <div class="tabs">
+      <a class="tab-btn" href="/">返回主站</a>
+    </div>
+    <div class="who" id="who"><span class="hintline">未登录</span></div>
+  </header>
+
+  <main>
+    <!-- 登录 -->
+    <section class="card" id="login-card">
+      <h2>登录</h2>
+      <p class="hintline">普通用户（normal）无需登录，主站功能与之前完全一致；管理员与超级管理员在这里登录。</p>
+      <div class="grid" style="max-width:520px">
+        <label class="field">用户名<input id="login-user" autocomplete="username" /></label>
+        <label class="field">口令<input id="login-pass" type="password" autocomplete="current-password" /></label>
+      </div>
+      <div class="actions">
+        <button class="primary" id="login-go">登录</button>
+        <span class="hint" id="login-msg"></span>
+      </div>
+    </section>
+
+    <!-- 账户管理（仅超级管理员） -->
+    <section class="card hidden" id="accounts-card">
+      <h2>账户管理</h2>
+      <p class="hintline">超级管理员可创建 admin / normal 子账户，并停用、启用、重置口令；超级管理员全局唯一，不可被停用。</p>
+      <div class="grid">
+        <label class="field">用户名<input id="acc-user" placeholder="3-24 位小写字母开头" /></label>
+        <label class="field">初始口令<input id="acc-pass" type="password" placeholder="至少 8 位" /></label>
+        <label class="field">角色
+          <select id="acc-role">
+            <option value="admin">admin（管理员）</option>
+            <option value="normal">normal（普通用户）</option>
+          </select>
+        </label>
+        <label class="field">显示名<input id="acc-display" placeholder="例如 运营-小李" /></label>
+        <label class="field">备注<input id="acc-note" placeholder="可选" /></label>
+      </div>
+      <div class="actions">
+        <button class="primary" id="acc-create">创建子账户</button>
+        <span class="hint" id="acc-msg"></span>
+      </div>
+      <div class="table-wrap" style="margin-top:14px"><table id="acc-table"></table></div>
+    </section>
+
+    <!-- 审批台 -->
+    <section class="card hidden" id="approval-card">
+      <h2>方案审批台</h2>
+      <p class="hintline">管理员导出报价、写知识库之前，必须先提交审批单并在这里确认通过；普通用户不受影响。</p>
+      <div class="actions" style="margin-top:0">
+        <button class="ghost" id="ap-refresh">刷新</button>
+        <span class="hint" id="ap-msg"></span>
+      </div>
+      <h3>提交审批单（导出报价用）</h3>
+      <div class="grid">
+        <label class="field">目的国<input id="ap-country" placeholder="例如 德国 / DE" /></label>
+        <label class="field">承运商<input id="ap-carrier" placeholder="例如 顺丰国际" /></label>
+        <label class="field">承运商运费成本（元）<input id="ap-cost" type="number" min="0" step="0.01" value="0" /></label>
+        <label class="field">对客报价（元，留 0 = 平价出单）<input id="ap-price" type="number" min="0" step="0.01" value="0" /></label>
+      </div>
+      <div class="actions">
+        <button class="primary" id="ap-submit">提交</button>
+        <span class="hint">提交后由管理员在下方待确认列表里通过，才能用于导出报价单</span>
+      </div>
+      <h3>待确认</h3>
+      <div class="table-wrap"><table id="ap-pending"></table></div>
+      <h3>最近已决</h3>
+      <div class="table-wrap"><table id="ap-done"></table></div>
+    </section>
+
+    <!-- 绩效考核（仅超级管理员） -->
+    <section class="card hidden" id="perf-card">
+      <h2>绩效考核</h2>
+      <p class="hintline">失误率来自遥测工具事件，盈亏来自已通过审批的报价单；口径固定，无样本时留空不估算。</p>
+      <div class="actions" style="margin-top:0">
+        <label class="field" style="max-width:180px">统计窗口（天）<input id="perf-days" type="number" min="1" max="365" value="30" /></label>
+        <button class="ghost" id="perf-refresh">刷新</button>
+        <span class="hint" id="perf-msg"></span>
+      </div>
+      <div class="table-wrap" style="margin-top:12px"><table id="perf-table"></table></div>
+      <h3 id="perf-detail-title">账户明细</h3>
+      <div id="perf-detail" class="hintline">点上方账户名查看明细</div>
+    </section>
+  </main>
+
+  <script src="/ui/console.js?v={{V}}"></script>
+</body>
+</html>

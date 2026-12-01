@@ -88,20 +88,46 @@
   }
 
   /* ---------------- http ---------------- */
+  const TOKEN_KEY = "logi_token";
+  function authHeaders(extra) {
+    const token = localStorage.getItem(TOKEN_KEY) || "";
+    const headers = Object.assign({}, extra || {});
+    if (token) headers["X-Auth-Token"] = token;
+    return headers;
+  }
   async function getJSON(url) {
-    const resp = await fetch(url);
+    const resp = await fetch(url, { headers: authHeaders() });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return resp.json();
   }
   async function postJSON(url, body) {
     const resp = await fetch(url, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: authHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(body),
     });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     return resp.json();
   }
+
+  /* ---------------- 账户角标 ---------------- */
+  async function refreshWho() {
+    const box = $("who");
+    if (!box) return;
+    try {
+      const r = await getJSON("/api/auth/me");
+      if (r.account) {
+        box.innerHTML = `<span class="role-badge ${r.account.role}">${r.account.role_name} · ${r.account.display}</span>
+          <a class="tab-btn" href="/console">管理台</a>`;
+      } else {
+        box.innerHTML = `<span class="role-badge normal">匿名 · 普通用户</span>
+          <a class="tab-btn" href="/console">登录 / 管理台</a>`;
+      }
+    } catch (err) {
+      /* 身份接口不可用不影响主功能 */
+    }
+  }
+  refreshWho();
 
   /* ---------------- session ---------------- */
   const SESSION_KEY = "logi_session";
@@ -275,8 +301,23 @@
         payload.note = "询价页导出";
         btn.disabled = true;
         try {
+          // 管理员/超级管理员：写操作必须绑定一张已通过的审批单
+          const me = await getJSON("/api/auth/me");
+          if (me.role === "admin" || me.role === "super_admin") {
+            const list = await getJSON("/api/approvals?status=approved&kind=export");
+            const entries = list.data.entries || [];
+            if (!entries.length) {
+              toast("没有已通过的审批单：先去 /console 提交方案并确认，再回来导出");
+              return;
+            }
+            const lines = entries.slice(0, 8).map((e) => `${e.id} · ${e.summary || e.submitter}`).join("\n");
+            const picked = prompt(`输入要使用的审批单号（已通过）：\n${lines}`, entries[0].id);
+            if (!picked) return;
+            payload.approval_id = picked.trim();
+          }
           const out = await postJSON("/api/export", payload);
           if (out.ok) toast(`已导出报价单 ${out.data.quote_id}`);
+          else if (out.need_approval) toast("管理员写操作需先审批：去 /console 提交并通过审批单，再带 approval_id 导出");
           else toast(`导出失败：${out.error}`);
         } catch (err) {
           toast(`导出失败：${err.message}`);
